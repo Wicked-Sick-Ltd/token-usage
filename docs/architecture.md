@@ -15,7 +15,7 @@ they are not extra runtimes.
 | `scripts/token_usage.py` | The whole analyser: transcript parsing and deduplication, attribution, pricing, the history index, insights, rendering, and every CLI subcommand (`report`, `json`, `history`, `insights`, `top_consumers`, `dashboard`, `live`, `export`, plus the `hook`, `codex-hook` and `cursor-hook` entry points). `hook` also serves the Antigravity `Stop` payload. |
 | `scripts/mcp_server.py` | A stdio MCP server that imports `token_usage.py` and exposes `session_cost`, `history`, `insights`, `diff` and `top_consumers`. |
 | `scripts/activity_bridge.py` | Opt-in llm1 activity bridge. Hook mode reads a host payload on stdin. `sync` tails JSONL directories. Off unless `WIZZO_COORD_URL` or `WIZZO_TWIN_API_URL` is set. Stdlib only. |
-| `bin/token-usage-activity-sync` | Wrapper that runs `activity_bridge.py sync`. |
+| `scripts/token-usage-activity-sync` | Wrapper that runs `activity_bridge.py sync`. |
 | `data/pricing.json` | The bundled per-model API prices. The user overlay `~/.config/token-usage/pricing.json` adds to it. |
 | `.claude-plugin/plugin.json` | Claude Code manifest. It declares the MCP server inline; the skill in `skills/` and the hooks in `hooks/hooks.json` load from their default locations. |
 | `.codex-plugin/plugin.json` | Codex manifest: `codex-skills/`, `.mcp-codex.json` and `hooks/hooks-codex.json`. |

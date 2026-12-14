@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 BRIDGE_PATH = Path(__file__).resolve().parent.parent / "scripts" / "activity_bridge.py"
-SYNC_BIN = Path(__file__).resolve().parent.parent / "bin" / "token-usage-activity-sync"
+SYNC_BIN = Path(__file__).resolve().parent.parent / "scripts" / "token-usage-activity-sync"
 
 _spec = importlib.util.spec_from_file_location("activity_bridge", BRIDGE_PATH)
 bridge = importlib.util.module_from_spec(_spec)

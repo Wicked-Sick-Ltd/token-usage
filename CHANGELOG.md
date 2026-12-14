@@ -29,7 +29,7 @@ adheres to [Semantic Versioning](https://semver.org/).
   symlink or FIFO) is skipped with a warning instead of aborting every sync,
   and one agent's unwritable ledger no longer stops the others.
 - **Opt-in llm1 activity stream bridge** — `scripts/activity_bridge.py` and
-  `bin/token-usage-activity-sync`. Cursor (`beforeSubmitPrompt`, `stop`,
+  `scripts/token-usage-activity-sync`. Cursor (`beforeSubmitPrompt`, `stop`,
   `subagentStop`), Claude Code and Codex hooks forward a turn when
   `WIZZO_COORD_URL` or `WIZZO_TWIN_API_URL` (or `~/.config/wizzo/activity-bridge.env`)
   is set. Posts go to mcp-coordination (`/session/register`, `/session/heartbeat`,
