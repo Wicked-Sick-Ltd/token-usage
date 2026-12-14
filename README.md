@@ -526,7 +526,7 @@ WIZZO_TWIN_API_URL=http://127.0.0.1:8100
 
 **Live hooks.** Cursor pairs `beforeSubmitPrompt` with the later `stop` for the same `generation_id` when the stop payload has no transcript. Claude Code and Codex read the latest complete turn from `transcript_path`.
 
-**Backfill.** On the shared Grok Bot box or a Cursor Cloud Agent VM, run a one-shot scan or leave it under cron or systemd. Delivered turns are skipped by a SQLite watermark keyed on session, endpoint and body hash, so a second scan does not repeat a post. Appending a turn sends only the new one. `bin/token-usage-activity-sync` is the same `sync` command.
+**Backfill.** On the shared Grok Bot box or a Cursor Cloud Agent VM, run a one-shot scan or leave it under cron or systemd. Delivered turns are skipped by a SQLite watermark keyed on session, endpoint and body hash, so a second scan does not repeat a post. Appending a turn sends only the new one. `scripts/token-usage-activity-sync` is the same `sync` command.
 
 ```bash
 python3 scripts/activity_bridge.py sync \
