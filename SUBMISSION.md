@@ -120,8 +120,7 @@ repository owner.
 | Branch or tag | `v0.9.0` or `main` *(or leave empty for the default branch)* |
 
 Then select **Validate**. Fix anything marked **Blocking**, push, and select
-**Re-validate**. Locally, `claude plugin validate .` accepts the package with warnings: the three directory listing URL fields are
-ignored by the CLI, and the contributor `CLAUDE.md` at the root is not loaded as
+**Re-validate**. Locally, `claude plugin validate .` accepts the package with one warning: the contributor `CLAUDE.md` at the root is not loaded as
 plugin context (it points coding agents at `AGENTS.md`). CI runs the same validator on every pull request.
 
 ## Listing details
@@ -133,9 +132,9 @@ The portal reads these from the repository:
 | Name | `plugin.json` `name` | `token-usage` |
 | Display name | `plugin.json` `displayName` | Token Usage Profiler |
 | Description | `plugin.json` `description` | AI agent token profiler. On Claude Code and Cowork, attributes usage to the slash command, skill or subagent that consumed it. |
-| Homepage and documentation | `homepage`, `documentationUrl` | https://github.com/Wicked-Sick-Ltd/token-usage#readme |
-| Support | `supportUrl` | https://github.com/Wicked-Sick-Ltd/token-usage/issues (email: hello@wickedsick.com) |
-| Privacy | `privacyPolicyUrl` | https://github.com/Wicked-Sick-Ltd/token-usage#privacy-and-data-handling |
+| Homepage and documentation | `homepage` | https://github.com/Wicked-Sick-Ltd/token-usage#readme |
+| Support | *(enter by hand; not a manifest field)* | https://github.com/Wicked-Sick-Ltd/token-usage/issues (email: hello@wickedsick.com) |
+| Privacy | *(enter by hand; not a manifest field)* | https://github.com/Wicked-Sick-Ltd/token-usage#privacy-and-data-handling |
 | Repository | `repository` | https://github.com/Wicked-Sick-Ltd/token-usage |
 | Licence | `license` and `LICENSE` | MIT |
 | Author | `author` | Craig Fletcher, craig@wickedsick.com |
