@@ -17,6 +17,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -28,21 +29,27 @@ POISON = "poison-proj"
 HEALTHY_OUTPUT = 1000
 
 
+def _ago(days, seconds=0):
+    """A timestamp inside the 30-day window, whatever day the suite runs."""
+    moment = datetime.now(timezone.utc) - timedelta(days=days, seconds=-seconds)
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def seed(tmp_path, monkeypatch, bad_timestamp):
     proj = tmp_path / "projects"
     write_jsonl(proj / HEALTHY / "ok.jsonl", [
-        user("2026-11-15T12:00:00Z", text="hello healthy"),
-        assistant("2026-11-15T12:00:01Z", usage(out=HEALTHY_OUTPUT), request_id="h1"),
+        user(_ago(1), text="hello healthy"),
+        assistant(_ago(1, 1), usage(out=HEALTHY_OUTPUT), request_id="h1"),
     ])
     # The preamble timestamp is a string so the day-rollup fallback does not
     # reject the file. It carries no usage, so it does not open a segment:
     # the stored first_ts stays the user turn's non-string value.
     write_jsonl(proj / POISON / "bad.jsonl", [
-        {"type": "assistant", "timestamp": "2026-11-14T00:00:00Z",
+        {"type": "assistant", "timestamp": _ago(2),
          "message": {"role": "assistant", "model": "claude-fable-5",
                      "content": "warmup"}},
         user(bad_timestamp, text="hello poison"),
-        assistant("2026-11-15T12:00:02Z", usage(out=10), request_id="p1"),
+        assistant(_ago(1, 2), usage(out=10), request_id="p1"),
     ])
     monkeypatch.setenv("TOKEN_USAGE_PROJECTS_DIR", str(proj))
     monkeypatch.setenv("TOKEN_USAGE_LEDGER_DIR", str(tmp_path / "cache"))

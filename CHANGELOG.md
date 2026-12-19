@@ -8,6 +8,11 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Claude plugin manifest and `report` skill load without warnings** —
+  `.claude-plugin/plugin.json` no longer carries `documentationUrl`, `supportUrl`
+  and `privacyPolicyUrl`, which Claude's manifest schema does not know and the
+  loader stripped. The `report` skill description is now under the 1024-character
+  limit, so claude.ai no longer stores it cut short.
 - **`cursor-cloud-sync` can no longer page forever** — a usage response that
   keeps `hasNextPage` set used to keep the sync, and its exclusive lock, going
   indefinitely. Paging now needs a boolean `true` and a non-empty page. A

@@ -185,13 +185,13 @@ def test_claude_manifest_listing_fields():
     for key in ("description", "version", "author", "displayName", "homepage"):
         assert cfg.get(key), f"plugin.json is missing {key}"
     assert cfg["author"].get("name")
-    for key in ("homepage", "documentationUrl", "supportUrl", "privacyPolicyUrl"):
-        if key in cfg:
-            assert cfg[key].startswith("https://"), key
-    # The privacy link points at a README anchor; keep that heading in place.
+    assert cfg["homepage"].startswith("https://")
+    # Claude's manifest schema has no such keys: the loader strips them with a warning.
+    for key in ("documentationUrl", "supportUrl", "privacyPolicyUrl"):
+        assert key not in cfg, key
+    # The Cursor manifest and SUBMISSION.md link to this README anchor.
     readme = (PLUGIN_ROOT / "README.md").read_text(encoding="utf-8")
-    if "#privacy-and-data-handling" in cfg.get("privacyPolicyUrl", ""):
-        assert "\n## Privacy and data handling\n" in readme
+    assert "\n## Privacy and data handling\n" in readme
 
 
 def _claude_commands():
@@ -249,6 +249,9 @@ def test_skill_frontmatter_is_standard():
         assert "name" in keys and "description" in keys
         assert re.search(rf"^name: {re.escape(skill.parent.name)}$", match.group(1), re.MULTILINE)
         assert "version" not in keys, f"{rel(skill)}: version belongs in plugin.json"
+        # claude.ai rejects a longer description and stores it cut to 1024.
+        description = re.search(r"^description: (.*)$", match.group(1), re.MULTILINE).group(1)
+        assert len(description) <= 1024, f"{rel(skill)}: description is {len(description)} characters"
 
 
 def test_all_manifest_versions_agree_with_changelog():

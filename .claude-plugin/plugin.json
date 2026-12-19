@@ -20,9 +20,6 @@
     "cowork",
     "mcp"
   ],
-  "documentationUrl": "https://github.com/Wicked-Sick-Ltd/token-usage#readme",
-  "supportUrl": "https://github.com/Wicked-Sick-Ltd/token-usage/issues",
-  "privacyPolicyUrl": "https://github.com/Wicked-Sick-Ltd/token-usage#privacy-and-data-handling",
   "mcpServers": {
     "token-usage": {
       "command": "python3",
