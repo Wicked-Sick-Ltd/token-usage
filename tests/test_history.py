@@ -207,7 +207,7 @@ def test_summarize_transcript_has_by_day_and_the_current_version(tu, monkeypatch
         assistant("2026-07-02T01:00:00Z", usage(inp=10, out=300), request_id="r2"),
     ])
     s = tu.summarize_transcript(t, tu.load_pricing())
-    assert s["version"] == tu.INDEX_VERSION == 4
+    assert s["version"] == tu.INDEX_VERSION == 5
     assert len(s["by_day"]) == 2
     assert sum(d["usage"]["output"] for d in s["by_day"].values()) == 400
     assert all(d["cost_usd"] is not None for d in s["by_day"].values())
