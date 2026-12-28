@@ -569,7 +569,7 @@ $ python3 scripts/token_usage.py insights
 
 Session mode (`insights [transcript]`) checks: cost outlier vs the 30-day project median (warn ≥3×, info ≥2×; needs at least 5 prior sessions), prompt-cache regression per command (warn on a ≥20 percentage-point drop in cache-read ratio vs that command's norm), ad-hoc-work dominance (info at ≥50% of spend), unpriced models (warn), agent fan-out concentration (info at ≥70% of a command's cost coming from its subagents), and budget pace (info at 75–100% of `TOKEN_USAGE_BUDGET_USD`).
 
-Window mode (`insights --since 7d|30d|DATE [--project SUB]`) checks: spend trend between the first and second half of the window (warn ≥+50%, info ≥±25%), the top mover behind an increase (≥30% of it), and unpriced models anywhere in the window. Pass a transcript or `--since`, not both. `--project` applies only with `--since`.
+Window mode (`insights --since 7d|30d|DATE [--project SUB]`) checks: spend trend between the first and second half of the window (warn ≥+50%, info ≥±25%; each request counts in the half it ran in, so a long resumed session is split between them), the top mover behind an increase (≥30% of it), and unpriced models anywhere in the window. Pass a transcript or `--since`, not both. `--project` applies only with `--since`.
 
 No findings is a normal result: the tool prints `No notable findings.` A window that matched nothing prints `No sessions in window — nothing was scanned.` A trailing `(baseline: …)` names rules that were switched off. `--json` returns the same findings, with the counts behind that qualifier under `baseline`.
 

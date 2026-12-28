@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Window `insights` no longer books a resumed session on the day it was
+  opened.** The halves behind `spend-trend` and `top-mover` were whole sessions
+  placed by their first timestamp, so weeks of later spend in one long session
+  counted in the first half and a rising window could be reported as falling.
+  Each request, subagent requests included, now counts in the half it ran in.
+  `first_half_sessions` counts sessions active in that half. The history index
+  moves to version 5, so the first scan after upgrading re-parses transcripts.
 - **Claude plugin manifest and `report` skill load without warnings** —
   `.claude-plugin/plugin.json` no longer carries `documentationUrl`, `supportUrl`
   and `privacyPolicyUrl`, which Claude's manifest schema does not know and the

@@ -511,38 +511,19 @@ def _has_entries(path):
         gen.close()      # abandoned early: no partial undecodable-line count
 
 
-def sum_transcript(path):
-    """Sum usage in one transcript file, deduped by requestId. Returns (by_model, first_ts)."""
-    by_model, pending, first_ts = {}, {}, None  # pending: requestId -> (model, flat maxima)
-    for entry in iter_jsonl(path):
-        if first_ts is None and entry.get("timestamp"):
-            first_ts = entry["timestamp"]
-        if entry.get("type") != "assistant":
-            continue
-        msg = entry.get("message") or {}
-        usage = msg.get("usage")
-        if not usage:
-            continue
-        flat = normalize_usage(usage)
-        req = entry.get("requestId")
-        if not req:
-            add_flat(by_model.setdefault(msg.get("model") or "unknown", empty_usage()), flat)
-        elif req in pending:
-            max_flat(pending[req][1], flat)
-        else:
-            pending[req] = (msg.get("model") or "unknown", flat)
-    for model, flat in pending.values():
-        add_flat(by_model.setdefault(model, empty_usage()), flat)
-    return by_model, first_ts
+def _add_timed(by_model, buckets, key, model, flat):
+    """Add one request to its model's bucket and to the time bucket it ran in."""
+    add_flat(by_model.setdefault(model, empty_usage()), flat)
+    add_flat(buckets.setdefault(key, {}).setdefault(model, empty_usage()), flat)
 
 
-def sum_by_day(path):
-    """Per-local-day usage for one transcript file, deduped by requestId.
+def sum_transcript(path, buckets=None, key=None):
+    """Sum usage in one transcript file, deduped by requestId. Returns (by_model, first_ts).
 
-    Returns {local_day: by_model}. A request keeps its first-seen timestamp's
-    day; requests with no timestamp fall into the file's first known day
-    ('unknown' if the file has no timestamps at all)."""
-    first_ts, by_day, pending = None, {}, {}  # pending: req -> (day|None, model, flat)
+    A `buckets` dict also collects the usage as {key(timestamp): by_model},
+    each request under its first-seen timestamp (`key` defaults to _utc_minute)."""
+    by_model, pending, first_ts = {}, {}, None  # pending: requestId -> (bucket, model, flat maxima)
+    buckets, key = {} if buckets is None else buckets, key or _utc_minute
     for entry in iter_jsonl(path):
         ts = entry.get("timestamp")
         if first_ts is None and ts:
@@ -555,22 +536,30 @@ def sum_by_day(path):
             continue
         flat = normalize_usage(usage)
         req = entry.get("requestId")
-        day = _local_day(ts) if ts else None   # None = resolve to first day at the end
-        model = msg.get("model") or "unknown"
         if req and req in pending:
             max_flat(pending[req][2], flat)
-        elif req:
-            pending[req] = (day, model, flat)
+            continue
+        timed = (key(ts), msg.get("model") or "unknown", flat)
+        if req:
+            pending[req] = timed
         else:
-            add_flat(by_day.setdefault(day, {}).setdefault(model, empty_usage()), flat)
-    if first_ts is None:
-        first_ts = _resolve_agent_ts(path)
-    fallback = _local_day(first_ts)
-    out = {}
+            _add_timed(by_model, buckets, *timed)
+    for timed in pending.values():
+        _add_timed(by_model, buckets, *timed)
+    return by_model, first_ts
+
+
+def sum_by_day(path):
+    """Per-local-day usage for one transcript file, deduped by requestId.
+
+    Returns {local_day: by_model}. A request keeps its first-seen timestamp's
+    day; requests with no timestamp fall into the file's first known day
+    ('unknown' if the file has no timestamps at all)."""
+    by_day, out = {}, {}
+    _, first_ts = sum_transcript(path, by_day, lambda ts: _local_day(ts) if ts else None)
+    fallback = _local_day(first_ts or _resolve_agent_ts(path))
     for day, models in by_day.items():
         merge_by_model(out.setdefault(day or fallback, {}), models)
-    for day, model, flat in pending.values():
-        add_flat(out.setdefault(day or fallback, {}).setdefault(model, empty_usage()), flat)
     return out
 
 
@@ -632,11 +621,11 @@ def parse_session(transcript_path):
 
     def new_segment(label, ts, prompt=""):
         segments.append({
-            "label": label, "start_ts": ts, "by_model": {},
+            "label": label, "start_ts": ts, "by_model": {}, "by_minute": {},
             "prompt": prompt.strip()[:120], "subagents": [],
         })
 
-    pending = {}  # requestId -> (segment, model, flat maxima); segment = first occurrence's
+    pending = {}  # requestId -> (segment, minute, model, flat maxima); segment = first occurrence's
     seen_skill_uses = set()  # Skill tool_use ids already segmented (Cowork)
     for entry in iter_jsonl(transcript_path):
         if is_user_prompt(entry):
@@ -676,18 +665,18 @@ def parse_session(transcript_path):
         flat = normalize_usage(usage)
         req = entry.get("requestId")
         if req and req in pending:
-            max_flat(pending[req][2], flat)
+            max_flat(pending[req][3], flat)
             continue
         if not segments:
             new_segment(OTHER_LABEL, entry.get("timestamp"))
         seg = segments[-1]
-        model = msg.get("model") or "unknown"
+        timed = (_utc_minute(entry.get("timestamp")), msg.get("model") or "unknown", flat)
         if req:
-            pending[req] = (seg, model, flat)
+            pending[req] = (seg, *timed)
         else:
-            add_flat(seg["by_model"].setdefault(model, empty_usage()), flat)
-    for seg, model, flat in pending.values():
-        add_flat(seg["by_model"].setdefault(model, empty_usage()), flat)
+            _add_timed(seg["by_model"], seg["by_minute"], *timed)
+    for seg, *timed in pending.values():
+        _add_timed(seg["by_model"], seg["by_minute"], *timed)
 
     # Roll up subagent transcripts into the segment active when each agent started.
     subagents_dir = transcript_path.parent / transcript_path.stem / "subagents"
@@ -695,7 +684,8 @@ def parse_session(transcript_path):
         starts = [(s["start_ts"], i) for i, s in enumerate(segments) if s["start_ts"]]
         starts.sort()
         for agent_file in sorted(subagents_dir.rglob("agent-*.jsonl")):
-            a_by_model, a_ts = sum_transcript(agent_file)
+            a_by_minute = {}
+            a_by_model, a_ts = sum_transcript(agent_file, a_by_minute)
             if not a_by_model:
                 continue
             meta = {}
@@ -719,6 +709,9 @@ def parse_session(transcript_path):
                 idx = 0
             seg = segments[idx]
             merge_by_model(seg["by_model"], a_by_model)
+            for minute, models in a_by_minute.items():
+                minute = minute or _utc_minute(a_ts)
+                merge_by_model(seg["by_minute"].setdefault(minute, {}), models)
             seg["subagents"].append({
                 "type": (meta.get("agentType") or "agent"),
                 "description": meta.get("description", ""),
@@ -952,7 +945,7 @@ def render_diff(d):
     return "\n".join(lines)
 
 
-INDEX_VERSION = 4
+INDEX_VERSION = 5
 
 
 def projects_dir():
@@ -999,6 +992,23 @@ def pricing_fingerprint(pricing):
     return hashlib.sha1(json.dumps(pricing, sort_keys=True).encode()).hexdigest()
 
 
+def _cost_by_minute(segments, pricing, first_ts):
+    """{utc_minute: {label: cost_usd}} — when each activity spent its money.
+
+    A segment without per-request times (non-Claude runtimes) counts at its own
+    start, and an untimed request at the session's; with neither it is left out."""
+    out = {}
+    for seg in segments:
+        timed = seg.get("by_minute") or {_utc_minute(seg.get("start_ts")): seg["by_model"]}
+        for minute, models in timed.items():
+            minute = minute or _utc_minute(first_ts)
+            if minute:
+                costs = out.setdefault(minute, {})
+                costs[seg["label"]] = costs.get(seg["label"], 0.0) + (
+                    billed_cost(models, pricing, seg.get("charged_by_model")) or 0.0)
+    return out
+
+
 def summarize_transcript(path, pricing, st=None):
     # Stat BEFORE parsing: if the transcript is appended mid-parse, the recorded
     # mtime is then stale and the next run re-parses — never a silently stale cache.
@@ -1010,6 +1020,7 @@ def summarize_transcript(path, pricing, st=None):
         raise UnreadableTranscript("no JSON lines")
     segs = parse_session(path)
     data = aggregate(segs, pricing)
+    first_ts = _session_timestamp(next((s["start_ts"] for s in segs if s["start_ts"]), None))
     day_models = sum_by_day(path)
     subagents_dir = path.parent / path.stem / "subagents"
     if subagents_dir.is_dir():
@@ -1021,7 +1032,7 @@ def summarize_transcript(path, pricing, st=None):
         "mtime_ns": st.st_mtime_ns, "size": st.st_size,
         "pricing": pricing_fingerprint(pricing),
         "project": path.parent.name,
-        "first_ts": _session_timestamp(next((s["start_ts"] for s in segs if s["start_ts"]), None)),
+        "first_ts": first_ts,
         # "unpriced": this label used at least one model with no rates, so
         # its cost_usd covers only part of its usage (v4 of the index; a
         # per-session cost is not enough to spot mixing inside one label).
@@ -1038,6 +1049,7 @@ def summarize_transcript(path, pricing, st=None):
         "by_day": {day: {"usage": sum_buckets(models),
                          "cost_usd": cost_usd(models, pricing)}
                    for day, models in day_models.items()},
+        "by_minute": _cost_by_minute(segs, pricing, first_ts),
     }
 
 
@@ -1143,6 +1155,21 @@ def _local_day(ts):
         return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone().date().isoformat()
     except ValueError:
         return ts[:10]
+
+
+def _utc(iso):
+    """An ISO instant as an aware UTC datetime; one without an offset is UTC."""
+    from datetime import datetime, timezone
+    d = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    return (d if d.tzinfo else d.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+def _utc_minute(ts):
+    """'YYYY-MM-DDTHH:MM' in UTC, or None when `ts` is not an ISO instant."""
+    try:
+        return _utc(ts).strftime("%Y-%m-%dT%H:%M")
+    except (AttributeError, ValueError, OverflowError):
+        return None
 
 
 def _session_timestamp(ts):
@@ -2285,30 +2312,34 @@ def session_insights(data, baseline, budget=None):
 
 
 def window_halves(summaries, cutoff, now=None):
-    """(first, second) — the window's sessions split at its midpoint.
+    """(first, second) — the window's spend split at its midpoint, each half as
+    {"sessions", "cost", "by_label"}.
 
-    Sessions with no usable timestamp can't be placed in either half and sit
-    the comparison out. Shared with run_insights so the result can report how
-    much of the window rules 7-8 actually had to compare: they are gated on
-    the FIRST half having spend, and a window longer than the project's whole
-    history puts everything in the second."""
+    Every request counts in the half it RAN in. Placing a session whole by its
+    first_ts booked a chat resumed for weeks on the day it was opened, and
+    could report a rising window as falling. Such a session counts in both
+    halves' "sessions"; one with no usable timestamp sits the comparison out.
+
+    Shared with run_insights so the result can report how much of the window
+    rules 7-8 actually had to compare: they are gated on the FIRST half having
+    spend, and a window longer than the project's whole history puts everything
+    in the second."""
     from datetime import datetime, timezone
-
-    def _dt(iso):
-        d = datetime.fromisoformat(iso.replace("Z", "+00:00"))
-        if d.tzinfo is None:
-            d = d.replace(tzinfo=timezone.utc)
-        return d
-
-    now_dt = _dt(now) if now else datetime.now(timezone.utc)
-    mid = (_dt(cutoff) + (now_dt - _dt(cutoff)) / 2).strftime("%Y-%m-%dT%H:%M:%SZ")
-    placed = [s for s in summaries if _session_timestamp(s.get("first_ts"))]
-    return ([s for s in placed if s["first_ts"] < mid],
-            [s for s in placed if s["first_ts"] >= mid])
-
-
-def half_cost(summaries):
-    return sum(s["total"]["cost_usd"] or 0.0 for s in summaries)
+    start, end = _utc(cutoff), _utc(now) if now else datetime.now(timezone.utc)
+    mid = (start + (end - start) / 2).strftime("%Y-%m-%dT%H:%M")
+    halves = tuple({"sessions": 0, "cost": 0.0, "by_label": {}} for _ in range(2))
+    for s in summaries:
+        # The opening prompt places a session that has spent nothing yet.
+        timed = {_utc_minute(s.get("first_ts")): {}, **s.get("by_minute", {})}
+        timed.pop(None, None)
+        for i in {minute >= mid for minute in timed}:
+            halves[i]["sessions"] += 1
+        for minute, costs in timed.items():
+            half = halves[minute >= mid]
+            for label, cost in costs.items():
+                half["cost"] += cost
+                half["by_label"][label] = half["by_label"].get(label, 0.0) + cost
+    return halves
 
 
 def window_insights(summaries, cutoff, pricing, now=None, halves=None):
@@ -2321,7 +2352,7 @@ def window_insights(summaries, cutoff, pricing, now=None, halves=None):
     a different split from the one the rules ran on."""
     out = []
     first, second = halves if halves is not None else window_halves(summaries, cutoff, now=now)
-    c1, c2 = half_cost(first), half_cost(second)
+    c1, c2 = first["cost"], second["cost"]
 
     # 7: spend trend, half over half
     if c1 > 0:
@@ -2337,14 +2368,7 @@ def window_insights(summaries, cutoff, pricing, now=None, halves=None):
 
         # 8: top mover behind an increase
         if c2 > c1:
-            def label_costs(ss):
-                d = {}
-                for s in ss:
-                    for label, agg in s["by_label"].items():
-                        if agg["cost_usd"]:
-                            d[label] = d.get(label, 0.0) + agg["cost_usd"]
-                return d
-            l1, l2 = label_costs(first), label_costs(second)
+            l1, l2 = first["by_label"], second["by_label"]
             movers = sorted(((l2.get(k, 0.0) - l1.get(k, 0.0), k)
                              for k in set(l1) | set(l2)), reverse=True)
             if movers and movers[0][0] > 0:
@@ -2395,14 +2419,14 @@ def run_insights(transcript=None, since=None, project=None, budget=None, warning
         # the first half too, and let the renderer disclose a dead one.
         halves = window_halves(summaries, cutoff)
         first = halves[0]
-        c1 = half_cost(first)
+        c1 = first["cost"]
         out = {"mode": "window",
                "findings": window_insights(summaries, cutoff, pricing, halves=halves),
                # "first_half_spend" is the rules' own predicate, UNROUNDED:
                # first_half_cost is rounded for the payload, and a first half
                # under $5e-7 rounds to 0.0 while rules 7-8 still run on it.
                "baseline": {"sessions": len(summaries), "since": since,
-                            "first_half_sessions": len(first),
+                            "first_half_sessions": first["sessions"],
                             "first_half_cost": round(c1, 6),
                             "first_half_spend": c1 > 0},
                "skipped_transcripts": skipped,
@@ -5325,6 +5349,7 @@ def summarize_adapter_source(adapter, source, pricing, warnings=None):
     st = _adapter_source_stat(adapter, source)
     path = adapter.describe(source)
     sid = adapter.session_id(source) if hasattr(adapter, "session_id") else path
+    first_ts = next((s["start_ts"] for s in segments if s.get("start_ts")), None)
     return {
         "version": INDEX_VERSION,
         "path": path,
@@ -5335,7 +5360,7 @@ def summarize_adapter_source(adapter, source, pricing, warnings=None):
         "runtime": adapter.name,
         "measurement": measurement,
         "project": adapter.project(source),
-        "first_ts": next((s["start_ts"] for s in segments if s.get("start_ts")), None),
+        "first_ts": first_ts,
         "by_label": {label: {"usage": agg["usage"], "cost_usd": agg["cost_usd"],
                              "invocations": agg["invocations"],
                              "unpriced": bool(unpriced_models(
@@ -5347,6 +5372,8 @@ def summarize_adapter_source(adapter, source, pricing, warnings=None):
         "total": {"usage": data["total"]["usage"],
                   "cost_usd": data["total"]["cost_usd"]},
         "by_day": _segments_by_day(segments, pricing, measurement),
+        "by_minute": _cost_by_minute(
+            segments, {} if measurement == "activity_only" else pricing, first_ts),
     }
 
 

@@ -163,12 +163,17 @@ def test_budget_pace_rule(tu, tmp_path):
 
 
 def _summary(ts, cost, label_costs=None, by_model=None):
+    # Everything spent in the opening minute; unlabelled cost is ad-hoc.
+    costs = dict(label_costs or {})
+    costs[OTHER] = cost - sum(costs.values())
     return {"first_ts": ts, "total": {"cost_usd": cost, "usage": {}},
+            "by_minute": {ts[:16]: costs} if ts else {},
             "by_label": {k: {"cost_usd": v, "usage": {}, "invocations": 1}
                          for k, v in (label_costs or {}).items()},
             "by_model": by_model or {}}
 
 
+OTHER = "(no command)"
 CUTOFF, NOW = "2026-07-01T00:00:00Z", "2026-07-11T00:00:00Z"  # midpoint 07-06
 
 
@@ -565,6 +570,95 @@ def test_window_caveat_never_contradicts_the_rules_that_ran(tu, tmp_path, monkey
     assert r["baseline"]["first_half_spend"] is True      # ...but the rules ran on it
     assert [f["rule"] for f in r["findings"] if f["rule"] == "spend-trend"] == ["spend-trend"]
     assert "no spend in the window's first half" not in tu.render_insights(r)
+
+
+def _long_session(tmp_path, name, turns, command="/go"):
+    """One transcript opened at the first turn's age and resumed at the others'."""
+    entries = [user(_at(turns[0][0]), command=command)]
+    entries += [assistant(_at(days), usage(out=out), request_id=f"{name}-{i}")
+                for i, (days, out) in enumerate(turns)]
+    return write_jsonl(tmp_path / "projects" / "p" / f"{name}.jsonl", entries)
+
+
+def test_window_splits_a_resumed_session_by_message_time(tu, tmp_path, monkeypatch):
+    # Halves used to be whole sessions placed by first_ts, so a chat opened in
+    # week one and resumed until today booked all its spend in the FIRST half:
+    # rising daily spend was reported as "down".
+    monkeypatch.setenv("TOKEN_USAGE_PROJECTS_DIR", str(tmp_path / "projects"))
+    monkeypatch.setenv("TOKEN_USAGE_LEDGER_DIR", str(tmp_path / "cache"))
+    _long_session(tmp_path, "resumed", [(27, 20_000), (20, 20_000), (10, 60_000), (1, 80_000)])
+    _long_session(tmp_path, "late", [(3, 20_000)], command="/late")
+    r = tu.run_insights(since="30d")
+    f = {f["rule"]: f for f in r["findings"]}
+    assert f["spend-trend"]["data"] == {"first_half": 2.0, "second_half": 8.0, "change": 3.0}
+    # The resumed session's own label moved most, though it "started" in half one.
+    assert f["top-mover"]["data"] == {"label": "/go", "delta": 5.0, "share": 0.833}
+    assert r["baseline"]["sessions"] == 2
+    assert r["baseline"]["first_half_sessions"] == 1
+    assert r["baseline"]["first_half_cost"] == 2.0
+    # Same money as `history --by day`, only grouped differently.
+    days = tu.run_history(by="day", since="30d")["rows"]
+    assert round(sum(d["cost_usd"] for d in days), 6) == 10.0
+
+
+def test_window_splits_subagent_spend_by_message_time(tu, tmp_path, monkeypatch):
+    monkeypatch.setenv("TOKEN_USAGE_PROJECTS_DIR", str(tmp_path / "projects"))
+    monkeypatch.setenv("TOKEN_USAGE_LEDGER_DIR", str(tmp_path / "cache"))
+    t = _long_session(tmp_path, "s", [(9, 20_000)])
+    # A background agent that outlives the midpoint of a 10-day window.
+    write_jsonl(t.parent / "s" / "subagents" / "agent-1.jsonl", [
+        assistant(_at(8), usage(out=20_000), request_id="a1"),
+        assistant(_at(1), usage(out=60_000), request_id="a2"),
+    ])
+    trend = {f["rule"]: f for f in tu.run_insights(since="10d")["findings"]}["spend-trend"]
+    assert trend["data"] == {"first_half": 2.0, "second_half": 3.0, "change": 0.5}
+
+
+def test_by_minute_reconciles_with_the_session_total(tu, tmp_path):
+    t = write_jsonl(tmp_path / "s.jsonl", [
+        user("2026-07-01T10:00:00Z", command="/go"),
+        assistant("2026-07-01T10:00:05Z", usage(out=1000), request_id="r1"),
+        assistant("2026-07-01T10:00:09Z", usage(out=3000), request_id="r1"),   # streamed dup
+        assistant(None, usage(out=1000), request_id="r2"),                     # -> session start
+        user("2026-07-01T10:20:00Z", command="/late"),
+        assistant("2026-07-01T12:30:00+02:00", usage(out=2000)),               # -> 10:30 UTC
+    ])
+    # An agent whose own lines carry no time runs at the start its meta gives.
+    write_jsonl(tmp_path / "s" / "subagents" / "agent-1.jsonl",
+                [assistant(None, usage(out=4000), request_id="a1")])
+    (tmp_path / "s" / "subagents" / "agent-1.meta.json").write_text(
+        '{"started_at": "2026-07-01T10:45:00Z"}')
+    s = tu.summarize_transcript(t, tu.load_pricing())
+    assert {m: {k: round(v, 6) for k, v in costs.items()}
+            for m, costs in s["by_minute"].items()} == {
+        "2026-07-01T10:00": {"/go": 0.2},
+        "2026-07-01T10:30": {"/late": 0.1},
+        "2026-07-01T10:45": {"/late": 0.2}}
+    assert round(s["total"]["cost_usd"], 6) == 0.5
+
+
+def test_adapter_by_minute_uses_segment_starts_and_respects_measurement(tu):
+    # Runtimes without per-request times place each segment at its own start.
+    def seg(ts, label, out, **kw):
+        return dict({"label": label, "start_ts": ts, "subagents": [], "prompt": "",
+                     "by_model": {"claude-fable-5": dict(tu.empty_usage(), output=out)}}, **kw)
+    segs = [seg("2026-07-01T10:00:00Z", "/a", 20_000), seg("2026-07-08T10:00:00Z", "/a", 40_000)]
+    pricing = tu.load_pricing()
+    assert tu._cost_by_minute(segs, pricing, segs[0]["start_ts"]) == {
+        "2026-07-01T10:00": {"/a": 1.0}, "2026-07-08T10:00": {"/a": 2.0}}
+    # What the vendor charged wins over the estimate, as in the totals.
+    charged = [seg("2026-07-01T10:00:00Z", "/a", 20_000, charged_by_model={"claude-fable-5": 0.4})]
+    assert tu._cost_by_minute(charged, pricing, None) == {"2026-07-01T10:00": {"/a": 0.4}}
+    # No usable time anywhere: left out of the comparison.
+    assert tu._cost_by_minute([seg(None, "/a", 20_000)], pricing, None) == {}
+
+
+def test_window_places_a_session_that_has_not_spent_yet(tu):
+    # Only an opening prompt: it still counts as a session in its half, so the
+    # caveat says "no spend", not "no sessions".
+    idle = dict(_summary("2026-07-02T10:00:00Z", 0.0), by_minute={})
+    first, second = tu.window_halves([idle], CUTOFF, now=NOW)
+    assert (first["sessions"], first["cost"], second["sessions"]) == (1, 0.0, 0)
 
 
 def test_window_is_split_once(tu, tmp_path, monkeypatch):
