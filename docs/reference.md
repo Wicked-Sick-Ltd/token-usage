@@ -134,6 +134,25 @@ JSONL aggregates for another local tool. Schema `token-usage.aggregate.v1`. Metr
 
 History scope rejects a positional recording. Session scope rejects `--by`, `--since` and `--project`. Session scope writes one `total` row and one row per activity label. History rows include `measurement_counts`, the scan's per-session tally. `gen_ai.estimated_cost.usd` is JSON `null` when the amount is unpriced or unmeasured. Redact lines before sharing them: they contain project slugs, command labels and model IDs.
 
+#### Reprice a month of Claude Code usage
+
+To try another price table, keep the model IDs and token counts and leave out the estimated dollars. This example uses `jq` to select only rows with a model dimension. That skips the final `total` row and avoids counting the same tokens twice.
+
+```bash
+python3 scripts/token_usage.py export --runtime claude --scope history --by model --since 30d |
+  jq -s '{models: map(select(.dimensions.model) | {
+    model: .dimensions.model,
+    input: .metrics["gen_ai.usage.input_tokens"],
+    output: .metrics["gen_ai.usage.output_tokens"],
+    cache_read: .metrics["gen_ai.usage.cache_read_tokens"],
+    cache_write: .metrics["gen_ai.usage.cache_write_tokens"]
+  })}' > models.json
+```
+
+For example, [Reduce AI Costs](https://github.com/cheaper-inference/reduce-ai-costs) can compare provider list prices with Cheaper Inference rates. To try it offline, put `models.json` and a [price snapshot](https://github.com/cheaper-inference/reduce-ai-costs/blob/v1.4.0/skills/reduce-ai-costs/references/usage.md#how-to-check-a-figure) in a separate directory and run `reduce-ai-costs --usage models.json --catalog catalog.json` there. The CLI scans the working directory. Omitting `--catalog` fetches public prices.
+
+Check the export warnings before using the estimate. The window selects sessions by start time. Claude's input count already excludes cache reads and writes. The export combines five-minute and one-hour writes, so use `history --by model --csv` if you need separate rates. The comparison estimates API prices for the recorded tokens, independent of any subscription charges.
+
 ### `cursor-cloud-sync`
 
 Pulls Cursor Cloud Agent usage events from the Cursor Admin API (`POST /teams/filtered-usage-events`) into per-agent ledgers under `TOKEN_USAGE_CURSOR_CLOUD_DIR` (default `~/.cache/token-usage/cursor-cloud/`). Requires `CURSOR_ADMIN_API_KEY`. Afterwards every reporting command and MCP tool reads them with `--runtime cursor-cloud`.
