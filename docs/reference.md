@@ -136,11 +136,14 @@ History scope rejects a positional recording. Session scope rejects `--by`, `--s
 
 #### Reprice a month of Claude Code usage
 
-To try another price table, keep the model IDs and token counts and leave out the estimated dollars. This example uses `jq` to select only rows with a model dimension. That skips the final `total` row and avoids counting the same tokens twice.
+Use this example only for Claude Code sessions that went directly to Anthropic. Separate Bedrock, Vertex AI and custom router traffic first. The provider lets a price table match short model IDs to Anthropic entries.
+
+This `jq` filter keeps the token counts and leaves out estimated dollars. Selecting only rows with a model dimension skips the final `total` row and avoids counting the same tokens twice.
 
 ```bash
 python3 scripts/token_usage.py export --runtime claude --scope history --by model --since 30d |
   jq -s '{models: map(select(.dimensions.model) | {
+    provider: "anthropic",
     model: .dimensions.model,
     input: .metrics["gen_ai.usage.input_tokens"],
     output: .metrics["gen_ai.usage.output_tokens"],
